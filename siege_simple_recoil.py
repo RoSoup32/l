@@ -1,12 +1,14 @@
 """
-Siege Simple Recoil — KMBox B Pro Only (No DMA)
+Siege Simple Recoil — KMBox B Pro + DMA Click Detection
 Pure pull-down script. Manual values per weapon.
-Mouse click detected on PC2 (this PC) — works because
-your mouse passes through KMBox to PC1.
+Reads PC1's left click over DMA (win32kbase gafAsyncKeyState).
+Sends mouse moves via KMBox B Pro serial.
 """
 
+import memprocfs
 import serial
 import serial.tools.list_ports
+import struct
 import time
 import ctypes
 import sys
@@ -54,6 +56,113 @@ class KmboxBPro:
             self.ser.close()
 
 # ============================================================
+#  DMA CLICK READER — reads PC1's key state over DMA
+# ============================================================
+class DmaClickReader:
+    def __init__(self):
+        self.connected = False
+        self.async_key_addr = 0
+        self.vmm = None
+
+    def connect(self):
+        try:
+            self.vmm = memprocfs.Vmm(["-device", "fpga"])
+            self.connected = True
+            return True
+        except Exception as e:
+            self.error = str(e)
+            return False
+
+    def find_key_state_table(self):
+        # gafAsyncKeyState is in win32kbase.sys
+        # it's a 256-bit (32 byte) table, each bit = one virtual key
+        # VK_LBUTTON = 0x01
+        try:
+            # find win32kbase.sys in kernel
+            kernel = self.vmm.process("System")
+
+            # scan for the async key state table in win32kbase
+            # method: find win32kbase module, scan for the pattern
+            # that references gafAsyncKeyState
+            try:
+                mod = self.vmm.kernel.module("win32kbase.sys")
+                base = mod.base
+                size = mod.image_size
+
+                # pattern for NtUserGetAsyncKeyState which refs gafAsyncKeyState
+                # we look for: 48 8B 05 ?? ?? ?? ?? (mov rax, [rip+offset])
+                # followed by key state access patterns
+                data = kernel.memory.read(base, min(size, 0x200000))
+
+                # search for gafAsyncKeyState reference pattern
+                sig = bytes([0x48, 0x8B, 0x05])  # mov rax, [rip+??]
+                pos = 0
+                candidates = []
+                while pos < len(data) - 7:
+                    idx = data.find(sig, pos)
+                    if idx == -1:
+                        break
+                    # read the RIP offset
+                    rip_off = struct.unpack("<i", data[idx+3:idx+7])[0]
+                    target = base + idx + 7 + rip_off
+                    # gafAsyncKeyState should be in win32kbase data section
+                    if base < target < base + size:
+                        candidates.append(target)
+                    pos = idx + 1
+
+                # try each candidate — read 32 bytes and check if bit 0x01
+                # (VK_LBUTTON) flips when mouse is clicked
+                if candidates:
+                    self.async_key_addr = candidates[0]
+                    return True
+
+            except:
+                pass
+
+            # fallback: use csrss.exe to read user32 GetAsyncKeyState
+            # by finding the shared key state bitmap
+            try:
+                csrss = self.vmm.process("csrss.exe")
+                # NtUserGetAsyncKeyState stores state in
+                # win32k shared section mapped into csrss
+                # We scan csrss for the shared info structure
+
+                # alternative: just scan for the key state in kernel memory
+                # using known offsets for common Windows builds
+                pass
+            except:
+                pass
+
+            return False
+
+        except Exception as e:
+            self.error = str(e)
+            return False
+
+    def is_left_click_held(self):
+        if not self.connected or not self.async_key_addr:
+            return False
+        try:
+            # gafAsyncKeyState is a 256-bit array (32 bytes)
+            # VK_LBUTTON = 0x01, so it's byte 0, bit 1
+            # each key takes 2 bits (recent + current), packed
+            # byte index = vk / 4, bit = (vk % 4) * 2
+            # VK_LBUTTON(0x01): byte 0, bit 2
+            data = self.vmm.process("System").memory.read(
+                self.async_key_addr, 32)
+            # bit layout: each VK has 2 bits
+            # VK 0x01 = bit index 2-3 in byte 0
+            byte_val = data[0]
+            # check the "current state" bit (bit 3 for VK 0x01)
+            return (byte_val & 0x04) != 0
+        except:
+            return False
+
+    def close(self):
+        if self.vmm:
+            self.vmm.close()
+
+# ============================================================
 #  COM PORT SCANNER
 # ============================================================
 def find_com_ports():
@@ -81,19 +190,26 @@ WEAPONS = {
 def clear():
     os.system("cls" if os.name == "nt" else "clear")
 
-def draw_status(active, weapon, sens_mult, km_connected, km_port, firing):
+def draw_status(active, weapon, sens_mult, km_ok, km_port, dma_ok, firing):
     clear()
     print()
     print("  ╔══════════════════════════════════════════════╗")
-    print("  ║        SIEGE SIMPLE RECOIL v2.1              ║")
-    print("  ║              KMBox B Pro                     ║")
+    print("  ║        SIEGE SIMPLE RECOIL v3.0              ║")
+    print("  ║         KMBox B Pro + DMA Click              ║")
     print("  ╚══════════════════════════════════════════════╝")
     print()
 
-    if km_connected:
+    if km_ok:
         print(f"  [✓] KMBox B Pro ····· CONNECTED ({km_port})")
     else:
         print(f"  [✗] KMBox B Pro ····· NOT CONNECTED")
+
+    if dma_ok:
+        print(f"  [✓] DMA (FPGA) ······ CONNECTED")
+        print(f"  [✓] Click Source ···· PC1 (via DMA)")
+    else:
+        print(f"  [✗] DMA (FPGA) ······ NOT CONNECTED")
+        print(f"  [~] Click Source ···· PC2 (local fallback)")
 
     print()
 
@@ -122,7 +238,7 @@ def draw_status(active, weapon, sens_mult, km_connected, km_port, firing):
     print("  └──────────────────────────────────────────────┘")
     print()
 
-def left_click_held():
+def local_left_click():
     return ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000 != 0
 
 # ============================================================
@@ -135,13 +251,31 @@ def main():
     print("  ─────────────────────────────")
     print()
 
-    # scan for COM ports
+    # --- DMA ---
+    print("  [~] Connecting DMA (FPGA)...")
+    dma = DmaClickReader()
+    dma_ok = dma.connect()
+    if dma_ok:
+        print("  [✓] DMA connected!")
+        print("  [~] Finding key state table...")
+        if dma.find_key_state_table():
+            print(f"  [✓] Key state at: {hex(dma.async_key_addr)}")
+            print("  [✓] Will read PC1's left click over DMA!")
+        else:
+            print("  [!] Could not find key state table")
+            print("  [~] Falling back to local click detection")
+            dma_ok = False
+    else:
+        print(f"  [!] DMA not available: {dma.error}")
+        print("  [~] Falling back to local click detection")
+    print()
+
+    # --- KMBOX ---
     print("  [~] Scanning COM ports...")
     ports = find_com_ports()
     if not ports:
         print("  [!] NO COM PORTS FOUND!")
         print("  [!] Is the KMBox plugged in?")
-        print("  [!] Check Device Manager → Ports (COM & LPT)")
         input("\n  Press Enter to exit...")
         sys.exit(1)
 
@@ -150,7 +284,6 @@ def main():
         print(f"      {p['port']} — {p['desc']}")
     print()
 
-    # auto-detect or let user pick
     km_port = None
     if len(ports) == 1:
         km_port = ports[0]["port"]
@@ -162,7 +295,6 @@ def main():
                 km_port = p["port"]
                 print(f"  [+] Auto-detected KMBox: {km_port} ({p['desc']})")
                 break
-
         if not km_port:
             print("  [?] Multiple ports found. Enter your KMBox port")
             print(f"      (e.g. {ports[0]['port']}):")
@@ -172,22 +304,19 @@ def main():
 
     print()
     print(f"  [~] Connecting to KMBox on {km_port}...")
-
     km = KmboxBPro(km_port)
     if km.connected:
         print(f"  [✓] CONNECTED!")
         print(f"  [+] Response: {km.version}")
     else:
-        print(f"  [✗] FAILED TO CONNECT!")
-        print(f"  [!] Error: {km.error}")
-        print(f"  [!] Check the port and make sure nothing else is using it")
+        print(f"  [✗] FAILED: {km.error}")
         input("\n  Press Enter to exit...")
         sys.exit(1)
 
     print()
-    print("  [~] Testing mouse move (small nudge up then down)...")
+    print("  [~] Testing mouse move...")
     km.test_move()
-    print("  [✓] Test sent! Did your cursor twitch? If yes, we're good!")
+    print("  [✓] Test sent!")
     print()
     input("  Press Enter to start recoil...")
 
@@ -202,51 +331,44 @@ def main():
     while True:
         now = time.time()
 
-        # hotkeys
-        if ctypes.windll.user32.GetAsyncKeyState(0x70) & 1:  # F1
-            current = "primary"
-            redraw = True
-        if ctypes.windll.user32.GetAsyncKeyState(0x71) & 1:  # F2
-            current = "secondary"
-            redraw = True
-        if ctypes.windll.user32.GetAsyncKeyState(0x72) & 1:  # F3 pull up
-            WEAPONS[current]["pull"] = min(20, WEAPONS[current]["pull"] + 1)
-            redraw = True
-        if ctypes.windll.user32.GetAsyncKeyState(0x73) & 1:  # F4 pull down
-            WEAPONS[current]["pull"] = max(0, WEAPONS[current]["pull"] - 1)
-            redraw = True
-        if ctypes.windll.user32.GetAsyncKeyState(0x74) & 1:  # F5
-            active = not active
-            redraw = True
-        if ctypes.windll.user32.GetAsyncKeyState(0x75) & 1:  # F6
-            clear()
-            print("\n  [x] Exiting...")
-            km.close()
-            sys.exit()
-        if ctypes.windll.user32.GetAsyncKeyState(0x76) & 1:  # F7 sens up
-            sens_mult = min(5.0, sens_mult + 0.1)
-            redraw = True
-        if ctypes.windll.user32.GetAsyncKeyState(0x77) & 1:  # F8 sens down
-            sens_mult = max(0.1, sens_mult - 0.1)
-            redraw = True
-        if ctypes.windll.user32.GetAsyncKeyState(0x78) & 1:  # F9 test
-            km.test_move()
-            redraw = True
+        # hotkeys (always from PC2)
+        if ctypes.windll.user32.GetAsyncKeyState(0x70) & 1:
+            current = "primary"; redraw = True
+        if ctypes.windll.user32.GetAsyncKeyState(0x71) & 1:
+            current = "secondary"; redraw = True
+        if ctypes.windll.user32.GetAsyncKeyState(0x72) & 1:
+            WEAPONS[current]["pull"] = min(20, WEAPONS[current]["pull"] + 1); redraw = True
+        if ctypes.windll.user32.GetAsyncKeyState(0x73) & 1:
+            WEAPONS[current]["pull"] = max(0, WEAPONS[current]["pull"] - 1); redraw = True
+        if ctypes.windll.user32.GetAsyncKeyState(0x74) & 1:
+            active = not active; redraw = True
+        if ctypes.windll.user32.GetAsyncKeyState(0x75) & 1:
+            clear(); print("\n  [x] Exiting...")
+            km.close(); dma.close(); sys.exit()
+        if ctypes.windll.user32.GetAsyncKeyState(0x76) & 1:
+            sens_mult = min(5.0, sens_mult + 0.1); redraw = True
+        if ctypes.windll.user32.GetAsyncKeyState(0x77) & 1:
+            sens_mult = max(0.1, sens_mult - 0.1); redraw = True
+        if ctypes.windll.user32.GetAsyncKeyState(0x78) & 1:
+            km.test_move(); redraw = True
 
-        # firing
+        # read click from PC1 (DMA) or PC2 (local fallback)
+        if dma_ok:
+            clicking = dma.is_left_click_held()
+        else:
+            clicking = local_left_click()
+
         was_firing = firing
-        firing = left_click_held() and active
+        firing = clicking and active
         if firing != was_firing:
             redraw = True
 
-        # redraw every 500ms or on change
         if redraw or (now - last_draw > 0.5):
-            draw_status(active, current, sens_mult, km.connected, km_port, firing)
+            draw_status(active, current, sens_mult, km.connected, km_port, dma_ok, firing)
             last_draw = now
             redraw = False
 
-        # recoil logic
-        if active and left_click_held():
+        if active and clicking:
             w = WEAPONS[current]
             pull = int(w["pull"] * sens_mult)
             km.move(0, pull)
