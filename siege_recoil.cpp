@@ -228,13 +228,6 @@ static std::vector<int> GetPidList(const char* name)
     std::vector<DWORD> all(count);
     if (!VMMDLL_PidList(g_vmm, all.data(), &count)) return pids;
     for (DWORD i = 0; i < count; ++i) {
-        LPSTR imgPath = VMMDLL_ProcessGetInformationString(g_vmm, all[i], VMMDLL_PROCESS_INFORMATION_OPT_STRING_PATH_USER_IMAGE);
-        if (imgPath && strstr(imgPath, name)) {
-            pids.push_back((int)all[i]);
-            VMMDLL_MemFree(imgPath);
-            continue;
-        }
-        if (imgPath) VMMDLL_MemFree(imgPath);
         VMMDLL_PROCESS_INFORMATION info{};
         info.magic = VMMDLL_PROCESS_INFORMATION_MAGIC;
         info.wVersion = VMMDLL_PROCESS_INFORMATION_VERSION;
