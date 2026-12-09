@@ -228,17 +228,19 @@ static std::vector<int> GetPidList(const char* name)
     std::vector<DWORD> all(count);
     if (!VMMDLL_PidList(g_vmm, all.data(), &count)) return pids;
     for (DWORD i = 0; i < count; ++i) {
-        char pname[64] = {};
-        VMMDLL_ProcessGetInformationString(g_vmm, all[i], VMMDLL_PROCESS_INFORMATION_OPT_STRING_PATH_USER_IMAGE, pname, sizeof(pname));
-        if (!pname[0]) {
-            VMMDLL_PROCESS_INFORMATION info{};
-            info.magic = VMMDLL_PROCESS_INFORMATION_MAGIC;
-            info.wVersion = VMMDLL_PROCESS_INFORMATION_VERSION;
-            SIZE_T cb = sizeof(info);
-            if (VMMDLL_ProcessGetInformation(g_vmm, all[i], &info, &cb))
-                strncpy(pname, info.szNameLong, sizeof(pname) - 1);
+        LPSTR imgPath = VMMDLL_ProcessGetInformationString(g_vmm, all[i], VMMDLL_PROCESS_INFORMATION_OPT_STRING_PATH_USER_IMAGE);
+        if (imgPath && strstr(imgPath, name)) {
+            pids.push_back((int)all[i]);
+            VMMDLL_MemFree(imgPath);
+            continue;
         }
-        if (strstr(pname, name)) pids.push_back((int)all[i]);
+        if (imgPath) VMMDLL_MemFree(imgPath);
+        VMMDLL_PROCESS_INFORMATION info{};
+        info.magic = VMMDLL_PROCESS_INFORMATION_MAGIC;
+        info.wVersion = VMMDLL_PROCESS_INFORMATION_VERSION;
+        SIZE_T cb = sizeof(info);
+        if (VMMDLL_ProcessGetInformation(g_vmm, all[i], &info, &cb) && strstr(info.szNameLong, name))
+            pids.push_back((int)all[i]);
     }
     return pids;
 }
