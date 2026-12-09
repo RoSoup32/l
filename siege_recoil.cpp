@@ -407,7 +407,7 @@ static void DrawStatus(bool firing)
     printf("  +----------------------------------------------+\n");
     printf("  |  F1 = Primary    F2 = Secondary              |\n");
     printf("  |  F3 = Pull UP    F4 = Pull DOWN              |\n");
-    printf("  |  F5 = Toggle     F6 = Exit                   |\n");
+    printf("  |  CAPS(PC1)=Toggle  F6 = Exit                 |\n");
     printf("  |  F7 = Sens UP    F8 = Sens DOWN              |\n");
     printf("  |  F9 = Test move                              |\n");
     printf("  +----------------------------------------------+\n\n");
@@ -500,7 +500,11 @@ int main()
             else g_pullSecondary = (std::max)(0, g_pullSecondary - 1);
             redraw = true;
         }
-        if (GetAsyncKeyState(VK_F5) & 1) { g_active = !g_active; redraw = true; }
+        // caps lock on PC1 toggles script (read over DMA)
+        static bool capsWasDown = false;
+        bool capsDown = IsKeyDown(VK_CAPITAL);
+        if (capsDown && !capsWasDown) { g_active = !g_active; redraw = true; }
+        capsWasDown = capsDown;
         if (GetAsyncKeyState(VK_F6) & 1) {
             ClearScreen();
             printf("\n  [x] Exiting...\n");
