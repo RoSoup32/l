@@ -531,13 +531,16 @@ int main()
             redraw = false;
         }
 
-        // recoil
+        // recoil — smooth micro-moves
         if (g_active && clicking) {
             int pull = g_usePrimary ? g_pullPrimary : g_pullSecondary;
-            int delay = g_usePrimary ? g_delayPrimary : g_delaySecondary;
             int actual = (int)(pull * g_sensitivity);
-            KmMove(0, actual);
-            Sleep(delay);
+            // split into tiny 1px moves for smooth feel
+            for (int i = 0; i < actual; ++i) {
+                KmMove(0, 1);
+                Sleep(1);
+            }
+            Sleep(1);
         } else {
             Sleep(2);
         }
