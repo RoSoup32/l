@@ -223,7 +223,7 @@ static bool InitFromEat()
 static std::vector<int> GetPidList(const char* name)
 {
     std::vector<int> pids;
-    DWORD count = 0;
+    SIZE_T count = 0;
     if (!VMMDLL_PidList(g_vmm, NULL, &count) || !count) return pids;
     std::vector<DWORD> all(count);
     if (!VMMDLL_PidList(g_vmm, all.data(), &count)) return pids;
