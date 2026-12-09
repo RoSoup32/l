@@ -1,7 +1,8 @@
 """
 Siege Simple Recoil — KMBox B Pro Only (No DMA)
 Pure pull-down script. Manual values per weapon.
-Reads MAIN PC's mouse click via KMBox B Pro monitor mode.
+Mouse click detected on PC2 (this PC) — works because
+your mouse passes through KMBox to PC1.
 """
 
 import serial
@@ -10,7 +11,6 @@ import time
 import ctypes
 import sys
 import os
-import threading
 
 # ============================================================
 #  KMBOX B PRO
@@ -19,8 +19,6 @@ class KmboxBPro:
     def __init__(self, port, baud=115200):
         self.port = port
         self.connected = False
-        self.left_held = False
-        self._lock = threading.Lock()
         try:
             self.ser = serial.Serial(port, baud, timeout=0.5)
             time.sleep(0.2)
@@ -33,68 +31,27 @@ class KmboxBPro:
                 self.version = resp
             else:
                 self.connected = True
-                self.version = "no response (may still work)"
+                self.version = "connected (no version response)"
         except serial.SerialException as e:
             self.connected = False
             self.error = str(e)
 
     def move(self, x, y):
         if self.connected:
-            with self._lock:
-                cmd = f"km.move({x},{y})\r\n"
-                self.ser.write(cmd.encode())
-
-    def start_monitor(self):
-        if self.connected:
-            with self._lock:
-                self.ser.write(b"km.monitor(1)\r\n")
-                self.ser.reset_input_buffer()
-            t = threading.Thread(target=self._monitor_loop, daemon=True)
-            t.start()
-
-    def _monitor_loop(self):
-        while self.connected:
-            try:
-                with self._lock:
-                    if self.ser.in_waiting:
-                        line = self.ser.readline().decode(errors="ignore").strip()
-                    else:
-                        line = None
-                if line:
-                    # KMBox B Pro monitor reports mouse buttons
-                    # format varies — look for left button state
-                    low = line.lower()
-                    if "left" in low and "down" in low:
-                        self.left_held = True
-                    elif "left" in low and "up" in low:
-                        self.left_held = False
-                    elif "btn" in low or "button" in low:
-                        # try to parse button bitmask
-                        if "1" in line.split(",")[0] if "," in line else "":
-                            self.left_held = True
-                        elif "0" in line.split(",")[0] if "," in line else "":
-                            self.left_held = False
-                time.sleep(0.001)
-            except:
-                time.sleep(0.01)
+            cmd = f"km.move({x},{y})\r\n"
+            self.ser.write(cmd.encode())
 
     def test_move(self):
         if self.connected:
-            self.move(0, 5)
+            self.move(0, 10)
             time.sleep(0.05)
-            self.move(0, -5)
+            self.move(0, -10)
             return True
         return False
 
     def close(self):
         if self.connected:
-            try:
-                with self._lock:
-                    self.ser.write(b"km.monitor(0)\r\n")
-                time.sleep(0.05)
-                self.ser.close()
-            except:
-                pass
+            self.ser.close()
 
 # ============================================================
 #  COM PORT SCANNER
@@ -118,21 +75,17 @@ WEAPONS = {
     "secondary": {"pull": 2, "delay": 12},
 }
 
-# click source: "kmbox" reads from main PC via KMBox monitor
-#                "local" reads from PC2 (this pc) via GetAsyncKeyState
-CLICK_SOURCE = "kmbox"
-
 # ============================================================
 #  DISPLAY
 # ============================================================
 def clear():
     os.system("cls" if os.name == "nt" else "clear")
 
-def draw_status(active, weapon, sens_mult, km_connected, km_port, firing, click_src):
+def draw_status(active, weapon, sens_mult, km_connected, km_port, firing):
     clear()
     print()
     print("  ╔══════════════════════════════════════════════╗")
-    print("  ║        SIEGE SIMPLE RECOIL v2.0              ║")
+    print("  ║        SIEGE SIMPLE RECOIL v2.1              ║")
     print("  ║              KMBox B Pro                     ║")
     print("  ╚══════════════════════════════════════════════╝")
     print()
@@ -142,16 +95,15 @@ def draw_status(active, weapon, sens_mult, km_connected, km_port, firing, click_
     else:
         print(f"  [✗] KMBox B Pro ····· NOT CONNECTED")
 
-    print(f"  [~] Click Source ···· {click_src.upper()} PC")
     print()
 
     if active:
-        print("  [STATUS] ············ ON")
+        print("  [STATUS] ············ \033[92mON\033[0m")
     else:
-        print("  [STATUS] ············ OFF")
+        print("  [STATUS] ············ \033[91mOFF\033[0m")
 
     if firing:
-        print("  [FIRING] ············ >> ACTIVE <<")
+        print("  [FIRING] ············ \033[93m>> ACTIVE <<\033[0m")
     else:
         print("  [FIRING] ············ idle")
 
@@ -166,19 +118,17 @@ def draw_status(active, weapon, sens_mult, km_connected, km_port, firing, click_
     print("  │  F3 = Pull UP    F4 = Pull DOWN              │")
     print("  │  F5 = Toggle     F6 = Exit                   │")
     print("  │  F7 = Sens UP    F8 = Sens DOWN              │")
-    print("  │  F9 = Test move  F10 = Swap click source     │")
+    print("  │  F9 = Test move                               │")
     print("  └──────────────────────────────────────────────┘")
     print()
 
-def local_left_click():
+def left_click_held():
     return ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000 != 0
 
 # ============================================================
 #  MAIN
 # ============================================================
 def main():
-    global CLICK_SOURCE
-
     clear()
     print()
     print("  SIEGE SIMPLE RECOIL — STARTUP")
@@ -235,18 +185,9 @@ def main():
         sys.exit(1)
 
     print()
-    print("  [~] Testing mouse move (small nudge)...")
+    print("  [~] Testing mouse move (small nudge up then down)...")
     km.test_move()
     print("  [✓] Test sent! Did your cursor twitch? If yes, we're good!")
-    print()
-
-    # start monitor for main PC click detection
-    print("  [~] Starting KMBox monitor for main PC clicks...")
-    km.start_monitor()
-    print("  [✓] Monitor started — reading clicks from MAIN PC")
-    print()
-    print("  [!] If click detection doesn't work, press F10 to")
-    print("  [!] swap to LOCAL (PC2) click detection instead.")
     print()
     input("  Press Enter to start recoil...")
 
@@ -261,7 +202,7 @@ def main():
     while True:
         now = time.time()
 
-        # hotkeys (these always read from PC2 — that's where the script runs)
+        # hotkeys
         if ctypes.windll.user32.GetAsyncKeyState(0x70) & 1:  # F1
             current = "primary"
             redraw = True
@@ -291,33 +232,21 @@ def main():
         if ctypes.windll.user32.GetAsyncKeyState(0x78) & 1:  # F9 test
             km.test_move()
             redraw = True
-        if ctypes.windll.user32.GetAsyncKeyState(0x79) & 1:  # F10 swap click source
-            if CLICK_SOURCE == "kmbox":
-                CLICK_SOURCE = "local"
-            else:
-                CLICK_SOURCE = "kmbox"
-            redraw = True
 
-        # check if firing based on click source
-        if CLICK_SOURCE == "kmbox":
-            clicking = km.left_held
-        else:
-            clicking = local_left_click()
-
-        # firing state change triggers redraw
+        # firing
         was_firing = firing
-        firing = clicking and active
+        firing = left_click_held() and active
         if firing != was_firing:
             redraw = True
 
         # redraw every 500ms or on change
         if redraw or (now - last_draw > 0.5):
-            draw_status(active, current, sens_mult, km.connected, km_port, firing, CLICK_SOURCE)
+            draw_status(active, current, sens_mult, km.connected, km_port, firing)
             last_draw = now
             redraw = False
 
         # recoil logic
-        if active and clicking:
+        if active and left_click_held():
             w = WEAPONS[current]
             pull = int(w["pull"] * sens_mult)
             km.move(0, pull)
