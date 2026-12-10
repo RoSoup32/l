@@ -357,7 +357,11 @@ static void UpdateKeys()
 static bool IsKeyDown(uint32_t vk)
 {
     if (g_gafAsyncKeyState < 0x7FFFFFFFFFFF) return false;
-    return g_keyState[(vk * 2 / 8)] & (1 << (vk % 4 * 2));
+    uint32_t bitPos = vk * 2;
+    uint32_t byteIdx = bitPos / 8;
+    uint32_t bitIdx = bitPos % 8;
+    if (byteIdx >= 64) return false;
+    return (g_keyState[byteIdx] >> bitIdx) & 1;
 }
 
 // ============================================================
@@ -397,6 +401,9 @@ static void DrawStatus(bool firing)
     printf("  [STATUS] ............ %s\n", g_active ? "ON" : "OFF");
     printf("  [FIRING] ............ %s\n", firing ? ">> ACTIVE <<" : "idle");
     printf("  [WEAPON] ............ %s\n", g_usePrimary ? "PRIMARY" : "SECONDARY");
+    printf("  [LCLICK] ............ %s\n", IsKeyDown(VK_LBUTTON) ? "DOWN" : "up");
+    printf("  [GAF]    ............ 0x%llX\n", (unsigned long long)g_gafAsyncKeyState);
+    printf("  [BYTE0]  ............ 0x%02X\n", g_keyState[0]);
 
     int pull = g_usePrimary ? g_pullPrimary : g_pullSecondary;
     int delay = g_usePrimary ? g_delayPrimary : g_delaySecondary;
